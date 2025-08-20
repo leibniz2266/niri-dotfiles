@@ -92,8 +92,10 @@ PANDOC_FOLDER=$HOME/.local/share/pandoc
 mkdir -p $PANDOC_FOLDER
 cp -r ./pandocConfig/* $PANDOC_FOLDER
 mkdir -p ~/Desktop
-cp ./"Math PDF.desktop" ~/Desktop/"Math PDF.Desktop"
 cp ./pandoc2.sh ~/pandoc2.sh
+
+# The .desktop file doesn't actually work with Niri
+#cp ./"Math PDF.desktop" ~/Desktop/"Math PDF.Desktop"
 
 ####################################
 ####################################
@@ -127,21 +129,23 @@ sudo timedatectl set-timezone America/Los_Angeles
 cd ~/niri-dotfiles
 
 echo "Moving the config files to ~/.config..."
-mv ./niri ~/.config/
-mv ./dunst ~/.config/
-mv ./nvim ~/.config/
-mv ./kitty ~/.config/
-mv ./foot ~/.config/
-mv ./fish/config.fish ~/.config/fish/config.fish
-mv ./waybar ~/.config/
-mv ./fastfetch ~/.config/
-mv ./yazi ~/.config/
-mv ./fuzzel ~/.config/
-mv ./mpv ~/.config/
-mv ./hypr ~/.config/
-mv ./waypaper ~/.config/
-mv ./rofi/config ~/.config/rofi
-mv ./environment.d ~/.config/
+#mv ./niri ~/.config/
+#mv ./dunst ~/.config/
+#mv ./nvim ~/.config/
+#mv ./kitty ~/.config/
+#mv ./foot ~/.config/
+#mv ./fish/config.fish ~/.config/fish/config.fish
+#mv ./waybar ~/.config/
+#mv ./fastfetch ~/.config/
+#mv ./yazi ~/.config/
+#mv ./fuzzel ~/.config/
+#mv ./mpv ~/.config/
+#mv ./hypr ~/.config/
+#mv ./waypaper ~/.config/
+#mv ./rofi/config ~/.config/rofi
+#mv ./environment.d ~/.config/
+
+mv ./.config ~/.config
 
 echo "Setting up custom launchers..."
 mv ./localApplications/ ~/.local/share/applications
