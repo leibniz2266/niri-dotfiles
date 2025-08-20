@@ -1,0 +1,20 @@
+// auto-generated; do not edit
+palette {
+  bg "#0f1216"
+  fg "#cdd6f4"
+  fg-muted "#a6adc8"
+  surface-0 "#11141a"
+  surface-1 "#131720"
+  surface-2 "#151a24"
+  border "#1f2630"
+  border-strong "#2a3340"
+  accent "#b4befe"
+  accent-fg "#0b0d12"
+  selection "#3a4356"
+  selection-fg "#e6e9ef"
+  cursor "#cdd6f4"
+  success "#86c991"
+  warning "#e5c76b"
+  error   "#e78284"
+  // term0..term15 also emitted
+}

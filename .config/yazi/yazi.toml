@@ -1,3 +1,5 @@
+theme = "~/.cache/theme/yazi/theme.toml"
+
 [manager]
 
 sort_by = 'alphabetical'

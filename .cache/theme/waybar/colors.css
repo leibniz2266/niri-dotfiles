@@ -1,0 +1,8 @@
+:root{
+  --bg:#0f1216; --bg-alt:#131720;
+  --fg:#cdd6f4; --fg-muted:#a6adc8;
+  --accent:#b4befe; --accent-fg:#0b0d12;
+  --border:#1f2630; --border-strong:#2a3340;
+  --selection:#3a4356; --selection-fg:#e6e9ef;
+  --success:#86c991; --warning:#e5c76b; --error:#e78284;
+}

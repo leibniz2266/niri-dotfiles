@@ -1,3 +1,5 @@
+include ~/.cache/theme/dunst/colors.conf
+
 [global]
 # ===== Global Appearance =====
 frame_width = 2

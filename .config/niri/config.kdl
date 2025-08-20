@@ -3,6 +3,13 @@ spawn-at-startup "/usr/lib/xdg-desktop-portal-kde"
 spawn-at-startup "xwayland-satellite"
 spawn-at-startup "gsettings" "set" "org.gnome.desktop.interface" "gtk-theme" "'catppuccin-mocha-mauve-standard+default'"
 spawn-at-startup "gsettings" "set" "org.gnome.desktop.wm.preferences" "theme" "'catppuccin-mocha-mauve-standard+default'"
+
+
+// New theming setup
+spawn-at-start "niri-theme-refresh"
+include "~/.cache/niri/theme.generated.kdl"
+
+
 spawn-at-startup "waybar"
 spawn-at-startup "waypaper" "--restore"
 spawn-at-startup "dunst"
@@ -10,6 +17,10 @@ spawn-at-startup "nm-applet"
 spawn-at-startup "blueman-applet"
 spawn-at-startup "swayidle" "-w"
 
+// keep your existing Catppuccin values as defaults under the same keys:
+palette {
+  // existing hexes (used only when generated file is missing a key)
+}
 
 workspace "1"
 workspace "2"

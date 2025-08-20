@@ -22,3 +22,9 @@ require 'custom.config.notify'
 require 'custom.config.comment'
 -- The line beneath this is called `modeline`. See `:help modeline`
 -- vim: ts=2 sts=2 sw=2 et
+
+local ok,p = pcall(require, "theme.palette")
+if ok then
+  -- your minimal highlight layer that uses p.<keys>
+  -- (we’ll provide a tiny module in code phase)
+end

@@ -1,0 +1,7 @@
+[ui]
+foreground = "#cdd6f4"
+background = "#0f1216"
+title = "#b4befe"
+border = "#1f2630"
+selection = "#3a4356"
+selection_fg = "#e6e9ef"
