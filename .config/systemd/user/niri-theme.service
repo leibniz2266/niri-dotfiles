@@ -1,0 +1,9 @@
+[Unit]
+Description=Generate theme palette for Niri and apps
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/niri-gtk-palette --refresh
+
+[Install]
+WantedBy=default.target

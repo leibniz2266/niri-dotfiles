@@ -157,6 +157,7 @@ echo "Setting up GTK settings..."
 cp ./gtkSettings/settings.ini ~/.config/gtk-3.0/settings.ini
 mv ./gtkSettings/settings.ini ~/.config/gtk-4.0/settings.ini
 sudo mv ./sddm/sddm.conf /etc/sddm.conf
+systemctl --user enable --noe niri-theme.service
 
 echo "Moving wallpapers to ~/Pictures/Wallpapers..."
 mv ./wallpapers ~/Pictures/Wallpapers
