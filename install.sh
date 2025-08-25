@@ -147,8 +147,12 @@ echo "Moving the config files to ~/.config..."
 
 mv ./.config ~/.config
 
+
+echo "Setting up theming base..."
+mv ./.cache ~/.cache
+
 echo "Setting up custom launchers..."
-mv ./localApplications/ ~/.local/share/applications
+mv ./local ~/.local
 
 echo "Putting rofi script in ~/.local/share/rofi..."
 mv ./rofi/local ~/.local/share/rofi
@@ -157,7 +161,8 @@ echo "Setting up GTK settings..."
 cp ./gtkSettings/settings.ini ~/.config/gtk-3.0/settings.ini
 mv ./gtkSettings/settings.ini ~/.config/gtk-4.0/settings.ini
 sudo mv ./sddm/sddm.conf /etc/sddm.conf
-systemctl --user enable --noe niri-theme.service
+
+systemctl --user enable --now niri-theme.service
 
 echo "Moving wallpapers to ~/Pictures/Wallpapers..."
 mv ./wallpapers ~/Pictures/Wallpapers

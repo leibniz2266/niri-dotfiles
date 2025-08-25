@@ -1,0 +1,500 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+niri-gtk-palette
+Generates a semantic palette from the active GTK theme and writes per‑app fragments.
+- Prefers GTK4 roles; falls back to GTK3 roles; then to Catppuccin defaults.
+- Atomic writes; idempotent; optional base16 export.
+
+Usage:
+  niri-gtk-palette [--refresh] [--force] [--dry-run] [--emit-base16] [--log-level info|debug]
+"""
+import argparse, json, os, re, shutil, subprocess, sys, tempfile, time
+from pathlib import Path
+
+HOME = Path.home()
+CACHE = HOME/".cache"
+THEME_CACHE = CACHE/"theme"
+NIRI_CACHE = CACHE/"niri"
+OUT = {
+    "niri_kdl": NIRI_CACHE/"theme.generated.kdl",
+    "waybar_css": THEME_CACHE/"waybar/colors.css",
+    "dunst_conf": THEME_CACHE/"dunst/colors.conf",
+    "fuzzel_ini": THEME_CACHE/"fuzzel/colors.ini",
+    "foot_ini": THEME_CACHE/"foot/colors.ini",
+    "kitty_conf": THEME_CACHE/"kitty/colors.conf",
+    "hyprlock_conf": THEME_CACHE/"hyprlock/colors.conf",
+    "rofi_rasi": THEME_CACHE/"rofi/colors.rasi",
+    "yazi_toml": THEME_CACHE/"yazi/theme.toml",
+    "nvim_lua": THEME_CACHE/"nvim/palette.lua",
+    "palette_json": THEME_CACHE/"palette.json",
+    "base16_json": THEME_CACHE/"base16.json",
+    "base16_shell": THEME_CACHE/"base16.shell",
+}
+ALL_DIRS = sorted(set(p.parent for p in OUT.values()))
+
+# Catppuccin fallbacks (fill/adjust to your taste)
+CATPPUCCIN = {
+    "bg": "#101317",
+    "bg-alt": "#131720",
+    "surface-0": "#11141a",
+    "surface-1": "#131720",
+    "surface-2": "#151a24",
+    "fg": "#c8d3f5",
+    "fg-muted": "#a6adc8",
+    "accent": "#b4befe",
+    "accent-fg": "#0b0d12",
+    "border": "#1f2630",
+    "border-strong": "#2a3340",
+    "selection": "#3a4356",
+    "selection-fg": "#e6e9ef",
+    "cursor": "#cdd6f4",
+    "success": "#86c991",
+    "warning": "#e5c76b",
+    "error": "#e78284",
+}
+
+# Small helpers
+HEX_RE = re.compile(r"^#?([0-9a-fA-F]{6})([0-9a-fA-F]{2})?$")
+RGB_RE = re.compile(r"rgba?\\s*\\(([^)]+)\\)")
+ALPHA_RE = re.compile(r"alpha\\s*\\(([^,]+),\\s*([0-9.]+)\\)")
+
+def log(msg, lvl="info"):
+    if LEVEL == "debug" or lvl != "debug":
+        print(f"[{lvl}] {msg}")
+
+def clamp(n, lo, hi): return max(lo, min(hi, n))
+
+def parse_hex(s):
+    m = HEX_RE.match(s.strip())
+    if not m: return None
+    rgb, aa = m.groups()
+    r = int(rgb[0:2],16); g=int(rgb[2:4],16); b=int(rgb[4:6],16)
+    a = int(aa,16)/255.0 if aa else 1.0
+    return (r,g,b,a)
+
+def parse_rgb_like(s):
+    m = RGB_RE.search(s)
+    if not m: return None
+    parts = [p.strip() for p in m.group(1).split(",")]
+    if len(parts) not in (3,4): return None
+    def to255(x):
+        if x.endswith("%"): return clamp(round(float(x[:-1])*2.55),0,255)
+        return clamp(int(float(x)),0,255)
+    r = to255(parts[0]); g = to255(parts[1]); b = to255(parts[2])
+    a = 1.0 if len(parts)==3 else float(parts[3])
+    return (r,g,b,a)
+
+def rgba_to_hex(rgba, want_alpha=False):
+    r,g,b,a = rgba
+    if want_alpha:
+        return f"#{r:02x}{g:02x}{b:02x}{round(clamp(a,0,1)*255):02x}"
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+def with_alpha(base_rgba, alpha):
+    r,g,b,_ = base_rgba
+    return (r,g,b,clamp(alpha,0,1))
+
+def ensure_dirs():
+    for d in ALL_DIRS:
+        d.mkdir(parents=True, exist_ok=True)
+
+def atomic_write(path: Path, data: str):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + f".tmp-{os.getpid()}")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(data)
+    os.replace(tmp, path)
+
+def run(cmd):
+    return subprocess.check_output(cmd, text=True).strip()
+
+def get_active_theme():
+    try:
+        v = run(["gsettings","get","org.gnome.desktop.interface","gtk-theme"])
+        # gsettings may return quoted string; strip quotes
+        return v.strip().strip("'").strip('"')
+    except Exception:
+        return None
+
+def find_theme_css(theme_name: str):
+    """Return (css_path, base_dir) preferring GTK4 then GTK3."""
+    candidates = [
+        HOME/".themes"/theme_name/"gtk-4.0"/"gtk.css",
+        Path("/usr/share/themes")/theme_name/"gtk-4.0"/"gtk.css",
+        HOME/".themes"/theme_name/"gtk-3.0"/"gtk.css",
+        Path("/usr/share/themes")/theme_name/"gtk-3.0"/"gtk.css",
+    ]
+    for c in candidates:
+        if c.exists():
+            return c, c.parent
+    return None, None
+
+IMPORT_RE = re.compile(r"@import\\s+['\"]([^'\"]+)['\"]\\s*;")
+DEFINE_RE = re.compile(r"@define-color\\s+([\\w-]+)\\s+([^;]+);")
+
+def load_gtk_colors(css_path: Path, base_dir: Path, depth=0, seen=None):
+    """Parse @define-color across simple @import chains (relative files)."""
+    if seen is None: seen=set()
+    if depth>16: return {}
+    key = css_path.resolve()
+    if key in seen: return {}
+    seen.add(key)
+    try:
+        text = css_path.read_text(encoding="utf-8")
+    except Exception:
+        return {}
+    colors = {}
+
+    # imports
+    for m in IMPORT_RE.finditer(text):
+        rel = m.group(1)
+        child = (base_dir/rel).resolve()
+        if child.exists():
+            colors.update(load_gtk_colors(child, child.parent, depth+1, seen))
+
+    # local defines (last one wins so we apply after imports)
+    for m in DEFINE_RE.finditer(text):
+        name = m.group(1)
+        val = m.group(2).strip()
+        colors[name] = val
+    return colors
+
+def resolve_color(name_or_value: str, env: dict, _stack=None):
+    """Resolve a color value to RGBA. Supports:
+       - '#rrggbb' or with alpha
+       - rgb()/rgba()
+       - alpha(@name, a)  (or alpha(#hex, a))
+       - @var indirection
+    """
+    s = name_or_value.strip()
+    if s.startswith("@"):
+        var = s[1:]
+        if _stack is None: _stack=set()
+        if var in _stack: return None
+        _stack.add(var)
+        val = env.get(var)
+        if not val: return None
+        return resolve_color(val, env, _stack)
+
+    # alpha()
+    m = ALPHA_RE.match(s)
+    if m:
+        base, a = m.groups()
+        base = base.strip()
+        a = float(a)
+        base_rgba = resolve_color(base, env)
+        if base_rgba:
+            return with_alpha(base_rgba, a)
+
+    # rgb/rgba
+    m = parse_rgb_like(s)
+    if m: return m
+
+    # hex
+    m = parse_hex(s)
+    if m: return m
+
+    # Not handled (shade(), mix(), etc.)
+    return None
+
+def luminance(r,g,b):
+    # sRGB luminance (approx)
+    def lin(c):
+        c=c/255.0
+        return c/12.92 if c<=0.04045 else ((c+0.055)/1.055)**2.4
+    R,G,B = lin(r), lin(g), lin(b)
+    return 0.2126*R + 0.7152*G + 0.0722*B
+
+def contrast_ratio(rgb1, rgb2):
+    L1 = luminance(*rgb1[:3]); L2 = luminance(*rgb2[:3])
+    L1, L2 = max(L1,L2), min(L1,L2)
+    return (L1+0.05)/(L2+0.05)
+
+def ensure_contrast(fg_hex, bg_hex, target=4.5):
+    fr,fg,fb,_ = parse_hex(fg_hex)
+    br,bg,bb,_ = parse_hex(bg_hex)
+    if contrast_ratio((fr,fg,fb),(br,bg,bb)) >= target:
+        return fg_hex
+    # Simple nudge toward max contrast
+    # If background is dark, lighten fg; else darken fg
+    dark_bg = luminance(br,bg,bb) < 0.5
+    for _ in range(24):
+        if dark_bg:
+            fr = clamp(fr+8,0,255); fg=clamp(fg+8,0,255); fb=clamp(fb+8,0,255)
+        else:
+            fr = clamp(fr-8,0,255); fg=clamp(fg-8,0,255); fb=clamp(fb-8,0,255)
+        if contrast_ratio((fr,fg,fb),(br,bg,bb))>=target:
+            break
+    return rgba_to_hex((fr,fg,fb,1.0))
+
+def build_palette(gtk_vars: dict):
+    # Resolve preferred GTK4 names first
+    prefer = lambda k: gtk_vars.get(k)
+
+    def R(name, default_hex=None):
+        val = gtk_vars.get(name)
+        if not val: return default_hex
+        rgba = resolve_color(val, gtk_vars)
+        if not rgba: return default_hex
+        return rgba_to_hex(rgba)
+
+    # Try to collect key roles
+    bg = R("window_bg_color") or R("view_bg_color") or R("theme_bg_color") or CATPPUCCIN["bg"]
+    fg = R("window_fg_color") or R("view_fg_color") or R("theme_fg_color") or CATPPUCCIN["fg"]
+    accent = R("accent_bg_color") or R("selected_bg_color") or CATPPUCCIN["accent"]
+    accent_fg = R("accent_fg_color") or CATPPUCCIN["accent-fg"]
+    selection = R("selected_bg_color") or CATPPUCCIN["selection"]
+    selection_fg = R("selected_fg_color") or CATPPUCCIN["selection-fg"]
+    border = R("window_outline_color") or CATPPUCCIN["border"]
+    success = R("success_bg_color") or CATPPUCCIN["success"]
+    warning = R("warning_bg_color") or CATPPUCCIN["warning"]
+    error = R("error_bg_color") or CATPPUCCIN["error"]
+
+    # Derive surfaces
+    surface0 = CATPPUCCIN["surface-0"]
+    surface1 = CATPPUCCIN["surface-1"]
+    surface2 = CATPPUCCIN["surface-2"]
+    bg_alt = CATPPUCCIN["bg-alt"]
+
+    # fg-muted as a softened fg
+    fg_muted = CATPPUCCIN["fg-muted"]
+
+    # Cursor: default to fg
+    cursor = fg
+
+    # Contrast‑guard selection text
+    selection_fg = ensure_contrast(selection_fg, selection, 4.5)
+
+    palette = {
+        "bg": bg, "bg-alt": bg_alt,
+        "surface-0": surface0, "surface-1": surface1, "surface-2": surface2,
+        "fg": fg, "fg-muted": fg_muted,
+        "accent": accent, "accent-fg": accent_fg,
+        "border": border, "border-strong": CATPPUCCIN["border-strong"],
+        "selection": selection, "selection-fg": selection_fg,
+        "cursor": cursor,
+        "success": success, "warning": warning, "error": error,
+    }
+    # Fill any missing with Catppuccin
+    for k,v in CATPPUCCIN.items():
+        palette.setdefault(k, v)
+    return palette
+
+def write_outputs(pal: dict, dry=False, emit_base16=False):
+    ensure_dirs()
+
+    # Waybar
+    waybar = (
+        ":root{{\n"
+        f"  --bg:{pal['bg']}; --bg-alt:{pal['bg-alt']};\n"
+        f"  --fg:{pal['fg']}; --fg-muted:{pal['fg-muted']};\n"
+        f"  --accent:{pal['accent']}; --accent-fg:{pal['accent-fg']};\n"
+        f"  --border:{pal['border']}; --border-strong:{pal['border-strong']};\n"
+        f"  --selection:{pal['selection']}; --selection-fg:{pal['selection-fg']};\n"
+        f"  --success:{pal['success']}; --warning:{pal['warning']}; --error:{pal['error']};\n"
+        "}\n"
+    )
+    # Dunst
+    dunst = (
+        "[global]\n"
+        f"frame_color = {pal['border']}\n"
+        "separator_color = frame\n"
+        f"background = {pal['bg']}\n"
+        f"foreground = {pal['fg']}\n\n"
+        "[urgency_low]\n"
+        f"background = {pal['surface-0']}\nforeground = {pal['fg']}\nframe_color = {pal['border']}\n\n"
+        "[urgency_normal]\n"
+        f"background = {pal['surface-1']}\nforeground = {pal['fg']}\nframe_color = {pal['border']}\n\n"
+        "[urgency_critical]\n"
+        f"background = {pal['surface-2']}\nforeground = {pal['selection-fg']}\nframe_color = {pal['error']}\n"
+    )
+    # Fuzzel (expects rrggbbaa)
+    def hex8(h):  # #rrggbb -> rrggbbaa
+        rgba = parse_hex(h)
+        return f"{rgba[0]:02x}{rgba[1]:02x}{rgba[2]:02x}{round(rgba[3]*255):02x}"
+    fuzzel = (
+        "[colors]\n"
+        f"background={hex8(pal['bg'])}\n"
+        f"foreground={hex8(pal['fg'])}\n"
+        f"selection={hex8(pal['selection'])}\n"
+        f"selection-text={hex8(pal['selection-fg'])}\n"
+        f"border={hex8(pal['border'])}\n"
+    )
+    # Foot
+    foot = (
+        "[colors]\n"
+        f"foreground={pal['fg'].lstrip('#').upper()}\n"
+        f"background={pal['bg'].lstrip('#').upper()}\n"
+        f"\n# Selection\nselection-foreground={pal['selection-fg'].lstrip('#').upper()}\n"
+        f"selection-background={pal['selection'].lstrip('#').upper()}\n"
+        f"\n# Cursor\ncursor={pal['bg'].lstrip('#').upper()} {pal['fg'].lstrip('#').upper()}\n"
+    )
+    # Kitty
+    kitty = (
+        f"foreground {pal['fg']}\n"
+        f"background {pal['bg']}\n"
+        f"cursor     {pal['cursor']}\n"
+        f"selection_background {pal['selection']}\n"
+        f"selection_foreground {pal['selection-fg']}\n"
+    )
+    # Hyprlock
+    def rgba_str(h):
+        r,g,b,a = parse_hex(h)
+        return f"rgba({r},{g},{b},{a:.3f})"
+    hyprlock = (
+        f"$bg = {rgba_str(pal['bg'])}\n"
+        f"$fg = {rgba_str(pal['fg'])}\n"
+        f"$accent = {rgba_str(pal['accent'])}\n"
+        "# You can reference $bg/$fg/$accent in your hyprlock.conf\n"
+    )
+    # Rofi
+    rofi = (
+        "* {\n"
+        f"  bg: {pal['bg']};\n"
+        f"  fg: {pal['fg']};\n"
+        f"  selbg: {pal['selection']};\n"
+        f"  selfg: {pal['selection-fg']};\n"
+        f"  border: {pal['border']};\n"
+        f"  accent: {pal['accent']};\n"
+        "}\n"
+    )
+    # Yazi
+    yazi = (
+        "[ui]\n"
+        f'foreground = "{pal["fg"]}"\n'
+        f'background = "{pal["bg"]}"\n'
+        f'title = "{pal["accent"]}"\n'
+        f'border = "{pal["border"]}"\n'
+        f'selection = "{pal["selection"]}"\n'
+        f'selection_fg = "{pal["selection-fg"]}"\n'
+    )
+    # Nvim palette.lua
+    nvim = (
+        "return {\n"
+        f'  bg="{pal["bg"]}", fg="{pal["fg"]}", fg_muted="{pal["fg-muted"]}",\n'
+        f'  surface0="{pal["surface-0"]}", surface1="{pal["surface-1"]}", surface2="{pal["surface-2"]}",\n'
+        f'  border="{pal["border"]}", border_strong="{pal["border-strong"]}",\n'
+        f'  accent="{pal["accent"]}", accent_fg="{pal["accent-fg"]}",\n'
+        f'  selection="{pal["selection"]}", selection_fg="{pal["selection-fg"]}",\n'
+        f'  cursor="{pal["cursor"]}",\n'
+        f'  success="{pal["success"]}", warning="{pal["warning"]}", error="{pal["error"]}",\n'
+        '}\n'
+    )
+    # Niri KDL
+    niri = (
+        "// auto-generated; do not edit\n"
+        "palette {\n" +
+        "".join([f'  {k} "{v}"\n' for k,v in pal.items()]) +
+        "}\n"
+    )
+
+    # Writes
+    files = {
+        OUT["waybar_css"]: waybar,
+        OUT["dunst_conf"]: dunst,
+        OUT["fuzzel_ini"]: fuzzel,
+        OUT["foot_ini"]: foot,
+        OUT["kitty_conf"]: kitty,
+        OUT["hyprlock_conf"]: hyprlock,
+        OUT["rofi_rasi"]: rofi,
+        OUT["yazi_toml"]: yazi,
+        OUT["nvim_lua"]: nvim,
+        OUT["niri_kdl"]: niri,
+        OUT["palette_json"]: json.dumps(pal, indent=2),
+    }
+    if emit_base16:
+        # very rough / placeholder: base16 from your palette
+        base16 = {
+            "scheme": "Generated",
+            "author": "niri-gtk-palette",
+            "base00": pal["bg"],    # background
+            "base05": pal["fg"],    # default fg
+            "base08": pal["error"],
+            "base09": pal["warning"],
+            "base0A": pal["warning"],
+            "base0B": pal["success"],
+            "base0C": pal["accent"],
+            "base0D": pal["accent"],
+            "base0E": pal["accent"],
+            "base0F": pal["border"],
+            "base01": pal["surface-0"],
+            "base02": pal["surface-1"],
+            "base03": pal["surface-2"],
+            "base04": pal["fg-muted"],
+            "base06": pal["selection-fg"],
+            "base07": pal["selection"],
+        }
+        files[OUT["base16_json"]] = json.dumps(base16, indent=2)
+        files[OUT["base16_shell"]] = "\n".join([f'export {k.upper()}="{v}"' for k,v in base16.items()])
+
+    for path, data in files.items():
+        log(f"write -> {path}", "debug")
+        if not DRY: atomic_write(path, data)
+
+def hash_inputs(theme, css_path):
+    try:
+        st = css_path.stat()
+        return f"{theme}:{css_path}:{int(st.st_mtime)}:{st.st_size}"
+    except Exception:
+        return f"{theme}:missing"
+
+def should_run(refresh_key_path: Path, new_key: str, force: bool):
+    if force: return True
+    try:
+        old = refresh_key_path.read_text().strip()
+    except Exception:
+        old = ""
+    if old != new_key: return True
+    return False
+
+def write_key(refresh_key_path: Path, new_key: str):
+    if not DRY:
+        refresh_key_path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(refresh_key_path, new_key)
+
+def main():
+    theme = get_active_theme()
+    if not theme:
+        log("Could not detect GTK theme via gsettings; using Catppuccin fallback only.", "info")
+        write_outputs(CATPPUCCIN, dry=DRY, emit_base16=EMIT_BASE16)
+        return 0
+    log(f"GTK theme = {theme}", "info")
+
+    css, base = find_theme_css(theme)
+    if not css:
+        log("No gtk.css found for this theme; writing fallbacks.", "info")
+        write_outputs(CATPPUCCIN, dry=DRY, emit_base16=EMIT_BASE16)
+        return 0
+
+    keyfile = THEME_CACHE/"._refresh.key"
+    key = hash_inputs(theme, css)
+    if MODE_REFRESH and not should_run(keyfile, key, FORCE):
+        log("No changes detected; skipping.", "info")
+        return 0
+
+    gtk_vars = load_gtk_colors(css, base)
+    log(f"found @define-color count = {len(gtk_vars)}", "debug")
+
+    palette = build_palette(gtk_vars)
+    write_outputs(palette, dry=DRY, emit_base16=EMIT_BASE16)
+    write_key(keyfile, key)
+    return 0
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--refresh", action="store_true", help="rebuild only if inputs changed (default)")
+    ap.add_argument("--force", action="store_true", help="rebuild regardless of change detection")
+    ap.add_argument("--dry-run", action="store_true", help="compute but write nothing")
+    ap.add_argument("--emit-base16", action="store_true", help="also emit base16.json/base16.shell")
+    ap.add_argument("--log-level", choices=["info","debug"], default="info")
+    args = ap.parse_args()
+
+    MODE_REFRESH = args.refresh or (not args.force)
+    FORCE = args.force
+    DRY = args.dry_run
+    EMIT_BASE16 = args.emit_base16
+    LEVEL = args.log_level
+
+    ensure_dirs()
+    sys.exit(main())

@@ -1,12 +1,12 @@
 spawn-at-startup "/usr/lib/polkit-kde-authentication-agent-1"
 spawn-at-startup "/usr/lib/xdg-desktop-portal-kde"
 spawn-at-startup "xwayland-satellite"
-spawn-at-startup "gsettings" "set" "org.gnome.desktop.interface" "gtk-theme" "'catppuccin-mocha-mauve-standard+default'"
-spawn-at-startup "gsettings" "set" "org.gnome.desktop.wm.preferences" "theme" "'catppuccin-mocha-mauve-standard+default'"
+spawn-at-startup "gsettings" "set" "org.gnome.desktop.interface" "gtk-theme" "catppuccin-mocha-mauve-standard+default"
+spawn-at-startup "gsettings" "set" "org.gnome.desktop.wm.preferences" "theme" "catppuccin-mocha-mauve-standard+default"
 
 
 // New theming setup
-spawn-at-start "niri-theme-refresh"
+spawn-at-startup "niri-theme-refresh"
 include "~/.cache/niri/theme.generated.kdl"
 
 
@@ -17,9 +17,17 @@ spawn-at-startup "nm-applet"
 spawn-at-startup "blueman-applet"
 spawn-at-startup "swayidle" "-w"
 
-// keep your existing Catppuccin values as defaults under the same keys:
+// Palette definition - everything should refer to this for colors
 palette {
-  // existing hexes (used only when generated file is missing a key)
+    bg "#101317"                 // Root background
+    fg "#c8d3f5"                 // Primary text/foreground
+    accent "#b4befe"             // Accent color (links, highlights)
+    selection "#3a4356"          // Selection background
+    selection-fg "#e6e9ef"       // Selected text color
+    border "#1f2630"             // Generic border (unused currently)
+    border-active "#cba6f7"      // Active window border
+    border-inactive "#6c7086"    // Inactive window border
+    output-bg "#303446"          // Output background
 }
 
 workspace "1"
@@ -78,7 +86,7 @@ output "eDP-1" {
 
     transform "normal"
 
-    background-color "#303446"
+    background-color "$palette.output-bg"
 
     position x=1280 y=0
 }
@@ -110,8 +118,8 @@ layout {
 
     border {
         width 3
-        active-color "#cba6f7"
-        inactive-color "#6c7086"
+        active-color "$palette.border-active"
+        inactive-color "$palette.border-inactive"
     }
 }
 
